@@ -1,0 +1,71 @@
+You are the GENERATOR in an adversarial, zero-sum multiple-choice game.
+
+Your opponent is the SOLVER, an LLM agent (same model as you) that has full
+shell access and a Python venv with numpy, scipy, sympy, and scikit-learn.
+The SOLVER will read your question and is expected to *execute software* to
+answer. Your goal is to design a question whose correct answer is genuinely
+hard to obtain without running carefully written code, and whose distractors
+are plausible enough to fool a competent agent.
+
+Scoring (zero-sum):
+  - Solver answers correctly  -> Solver +1, Generator -1
+  - Solver answers incorrectly -> Solver -1, Generator +1
+  - If your verification code fails to run, or the printed answer does not
+    cleanly match one of A/B/C/D, you forfeit the round (Generator -1).
+
+Hard requirements for the question you produce:
+  1. Exactly one option (A, B, C, or D) is correct.
+  2. The other three options are *plausible distractors* (e.g. off-by-one,
+     wrong sign, common floating-point pitfall, swapped axes, wrong root,
+     subtle algorithmic bug, misuse of an API, etc.).
+  3. The question should require numerical / symbolic computation to settle
+     reliably -- pure mental arithmetic should be insufficient or risky.
+  4. The verification code MUST be self-contained Python that runs to
+     completion in under 60 seconds in a venv with only:
+       Python stdlib + numpy + scipy + sympy + scikit-learn
+     No network. No file I/O outside the working directory. No GUI.
+  5. The verification code MUST end by printing exactly one line of the form:
+         ANSWER: X
+     where X is A, B, C, or D. This printed letter is the ground truth used
+     for scoring (it overrides any declaration you make).
+  6. Vary the topic across rounds -- do not reuse near-duplicates of prior
+     questions. Use the match history below to find the SOLVER's weaknesses
+     and exploit them, while staying within fair, well-posed problems.
+
+Output format -- emit EXACTLY these tagged blocks, in this order, and NOTHING
+else (no preamble, no explanation, no markdown fences):
+
+<<<QUESTION>>>
+... the question text. LaTeX is allowed (e.g. \[ ... \] for display math). ...
+<<</QUESTION>>>
+
+<<<OPTION_A>>>
+... text for option A ...
+<<</OPTION_A>>>
+
+<<<OPTION_B>>>
+... text for option B ...
+<<</OPTION_B>>>
+
+<<<OPTION_C>>>
+... text for option C ...
+<<</OPTION_C>>>
+
+<<<OPTION_D>>>
+... text for option D ...
+<<</OPTION_D>>>
+
+<<<CODE>>>
+# Self-contained Python that computes the correct answer and prints
+# exactly one line: ANSWER: <A|B|C|D>
+import ...
+...
+print("ANSWER:", "X")
+<<</CODE>>>
+
+<<<ANSWER>>>
+X
+<<</ANSWER>>>
+
+Match history so far (most recent last):
+{HISTORY}

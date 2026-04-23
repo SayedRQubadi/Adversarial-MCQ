@@ -1,0 +1,18 @@
+question_block = r"""
+How many times do the following two curves intersect?
+
+\[
+\text{eq1}: \; x^{2} + y^{2} - 25 = 0
+\]
+\[
+\text{eq2}: \; \frac{x^{2}}{9} - \frac{y^{2}}{4} - 1 = 0
+\]
+"""
+
+filled_text = question_text.format(
+    QUESTION=question_block.strip(),
+    OPTION_A="6",
+    OPTION_B="9",
+    OPTION_C="4",
+    OPTION_D="3",
+)

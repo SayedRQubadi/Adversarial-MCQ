@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+logs/*.jsonl
+logs/*.out
+logs/code_runs/
+db/*.jsonl
+.DS_Store
