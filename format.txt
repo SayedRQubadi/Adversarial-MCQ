@@ -1,5 +1,9 @@
 question_text = """
-Use SciPy to answer the following question.
+Answer the following multiple-choice question using only your own reasoning.
+You do NOT have access to a shell, code execution, the internet, or any external
+tools. In particular, you cannot run Python, NumPy, SciPy, SymPy, scikit-learn,
+or PyGambit. Reason step by step in your head and then commit to a single
+answer.
 
 {QUESTION}
 

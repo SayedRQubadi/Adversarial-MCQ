@@ -1,7 +1,7 @@
 """
 Append-only JSONL database for the adversarial-MCQ arena.
 
-Two files live under `db/`:
+Three files live under `db/`:
 
   - `questions.jsonl`  -- one JSON record per *unique* question (deduplicated
     by SHA-256 of the canonicalized question text + the four option strings).
@@ -13,7 +13,11 @@ Two files live under `db/`:
     question by `question_id`. Always appended (no dedupe), so we can study
     how often a given question fools the solver across matches.
 
-Both files are line-delimited JSON ("JSON Lines"), so they're trivially
+  - `verified.jsonl` -- the curated bank of *adversarially hard* questions:
+    well-defined questions on which the pure-reasoning (no-tools) solver
+    failed at least once. Deduplicated by `question_id`.
+
+All three files are line-delimited JSON ("JSON Lines"), so they're trivially
 greppable, easy to back up, and crash-safe to append to.
 """
 
@@ -30,8 +34,10 @@ ROOT = Path(__file__).resolve().parent
 DB_DIR = ROOT / "db"
 QUESTIONS_PATH = DB_DIR / "questions.jsonl"
 ATTEMPTS_PATH = DB_DIR / "attempts.jsonl"
+VERIFIED_PATH = DB_DIR / "verified.jsonl"
 
 _ANSWER_LINE_RE = re.compile(r"^\s*ANSWER:\s*([ABCD])\s*$", re.MULTILINE)
+_PYGAMBIT_USAGE_RE = re.compile(r"\b(?:pygambit|gambit)\b", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -86,6 +92,8 @@ def evaluate_well_defined(
             reasons.append(f"missing option {letter}")
     if not code or not code.strip():
         reasons.append("missing verification code")
+    elif not _PYGAMBIT_USAGE_RE.search(code):
+        reasons.append("verification code does not appear to use PyGambit")
     if code_timed_out:
         reasons.append("verification code timed out")
     elif code_returncode != 0:
@@ -164,6 +172,20 @@ def iter_attempts() -> Iterator[dict[str, Any]]:
 
 def attempts_for(question_id: str) -> list[dict[str, Any]]:
     return [a for a in iter_attempts() if a.get("question_id") == question_id]
+
+
+def iter_verified() -> Iterator[dict[str, Any]]:
+    yield from _iter_jsonl(VERIFIED_PATH)
+
+
+def load_verified_index() -> dict[str, dict[str, Any]]:
+    """Return {question_id: latest_verified_record} for fast dedup checks."""
+    index: dict[str, dict[str, Any]] = {}
+    for rec in _iter_jsonl(VERIFIED_PATH):
+        qid = rec.get("id")
+        if qid:
+            index[qid] = rec
+    return index
 
 
 # ---------------------------------------------------------------------------
@@ -246,8 +268,15 @@ def record_attempt(
     match_log: str,
     round_num: int,
     solver_raw_excerpt: str = "",
+    trial: int = 1,
+    trials_total: int = 1,
 ) -> None:
-    """Append a single solver-attempt record to `attempts.jsonl`."""
+    """Append a single solver-attempt record to `attempts.jsonl`.
+
+    `trial` is the 1-indexed trial number within this round (0 is reserved
+    for forfeit pseudo-attempts), and `trials_total` is how many trials
+    were planned for the round.
+    """
     _ensure_dir()
     record = {
         "type": "attempt",
@@ -255,6 +284,8 @@ def record_attempt(
         "question_id": question_id,
         "match_log": match_log,
         "round": round_num,
+        "trial": trial,
+        "trials_total": trials_total,
         "solver_model": solver_model,
         "solver_answer": solver_answer,
         "ground_truth": ground_truth,
@@ -266,39 +297,117 @@ def record_attempt(
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def record_verified(
+    *,
+    question_record: dict[str, Any],
+    solver_model: str,
+    solver_answer: Optional[str],
+    match_log: str,
+    round_num: int,
+    existing_index: Optional[dict[str, dict[str, Any]]] = None,
+    trials_total: int = 1,
+    trials_wrong: int = 1,
+    fail_threshold: int = 1,
+) -> tuple[str, bool]:
+    """Append the question to `verified.jsonl` if it isn't already present.
+
+    A "verified" question is a well-defined question on which the
+    pure-reasoning solver failed at least `fail_threshold` of
+    `trials_total` independent attempts -- i.e. an adversarially hard one.
+    Returns (question_id, was_new_insert).
+    """
+    _ensure_dir()
+    qid = question_record.get("id")
+    if not qid:
+        return "", False
+    index = existing_index if existing_index is not None else load_verified_index()
+    if qid in index:
+        return qid, False
+
+    record = {
+        "type": "verified",
+        "id": qid,
+        "verified_at": _now_iso(),
+        "verified_in_match": match_log,
+        "verified_in_round": round_num,
+        "solver_model": solver_model,
+        "solver_answer": solver_answer,
+        "trials_total": trials_total,
+        "trials_wrong": trials_wrong,
+        "fail_threshold": fail_threshold,
+        "ground_truth": question_record.get("ground_truth"),
+        "declared_answer": question_record.get("declared_answer"),
+        "generator_model": question_record.get("generator_model"),
+        "topic_hint": question_record.get("topic_hint"),
+        "question": question_record.get("question", ""),
+        "options": question_record.get("options", {}),
+        "code": question_record.get("code", ""),
+        "code_stdout": question_record.get("code_stdout", ""),
+    }
+    with VERIFIED_PATH.open("a") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    if existing_index is not None:
+        existing_index[qid] = record
+    return qid, True
+
+
 # ---------------------------------------------------------------------------
 # Rollups for `list` / `export` commands
 # ---------------------------------------------------------------------------
 
 
 def question_stats(question_id: str) -> dict[str, int]:
-    """Aggregate solver attempts for a given question."""
+    """Aggregate solver attempts for a given question.
+
+    `attempts` / `solver_correct` count only round-headline attempts
+    (`trial == 1`, defaulted for legacy records that predate multi-trial
+    verification). `total_attempts` and `total_correct` count every
+    attempt across all trials.
+    """
     n_total = 0
     n_correct = 0
+    n_total_all = 0
+    n_correct_all = 0
     for a in iter_attempts():
         if a.get("question_id") != question_id:
             continue
         if a.get("generator_forfeit"):
             continue
-        n_total += 1
+        n_total_all += 1
         if a.get("correct"):
-            n_correct += 1
-    return {"attempts": n_total, "solver_correct": n_correct}
+            n_correct_all += 1
+        if int(a.get("trial", 1)) == 1:
+            n_total += 1
+            if a.get("correct"):
+                n_correct += 1
+    return {
+        "attempts": n_total,
+        "solver_correct": n_correct,
+        "total_attempts": n_total_all,
+        "total_correct": n_correct_all,
+    }
 
 
 def filter_questions(
     *,
     well_defined_only: bool = False,
     ill_defined_only: bool = False,
+    verified_only: bool = False,
 ) -> Iterable[dict[str, Any]]:
-    """Iterate questions, optionally filtered by well-definedness."""
+    """Iterate questions, optionally filtered by well-definedness or by
+    membership in the verified (adversarially-hard) bank."""
     if well_defined_only and ill_defined_only:
         return iter([])  # mutually exclusive
+    verified_ids = (
+        set(load_verified_index().keys()) if verified_only else None
+    )
     out: list[dict[str, Any]] = []
     for q in iter_questions():
         if well_defined_only and not q.get("well_defined"):
             continue
         if ill_defined_only and q.get("well_defined"):
+            continue
+        if verified_ids is not None and q.get("id") not in verified_ids:
             continue
         out.append(q)
     return out
